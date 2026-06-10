@@ -71,7 +71,7 @@ const RiskAssessment = () => {
 
   const handleAllocate = (record: Declaration) => {
     const result = allocateInspection(record.id);
-    if (result) {
+    if (result.success) {
       const station = stations.find(s => s.id === result.stationId);
       const officer = officers.find(o => o.id === result.officerId);
       setAllocDetail({
@@ -80,9 +80,19 @@ const RiskAssessment = () => {
         station,
         officer,
       });
-      message.success(`分配成功：${station?.name} - ${officer?.name}`);
+      message.success(`分配成功：${result.stationName} - ${result.officerName}`);
     } else {
-      message.error('分配失败：无可用台位或关员');
+      Modal.error({
+        title: '智能分配失败',
+        content: (
+          <Alert
+            type="error"
+            showIcon
+            message="无法为该申报单分配合适的查验资源"
+            description={result.reason || '未知原因'}
+          />
+        ),
+      });
     }
   };
 
@@ -93,13 +103,31 @@ const RiskAssessment = () => {
     }
     setBatchAllocating(true);
     let success = 0;
+    const failReasons: string[] = [];
     for (const d of pendingAlloc) {
       const r = allocateInspection(d.id);
-      if (r) success++;
+      if (r.success) success++;
+      else failReasons.push(`${d.declarationNo}: ${r.reason}`);
       await new Promise(r => setTimeout(r, 100));
     }
     setBatchAllocating(false);
-    message.success(`批量分配完成：成功${success}条，失败${pendingAlloc.length - success}条`);
+    const failCount = pendingAlloc.length - success;
+    if (failCount === 0) {
+      message.success(`批量分配完成：全部${success}条成功`);
+    } else {
+      Modal.warning({
+        title: `批量分配：成功${success}条，失败${failCount}条`,
+        content: (
+          <List
+            size="small"
+            dataSource={failReasons}
+            renderItem={item => <List.Item style={{ padding: '4px 0' }}><Text type="danger">{item}</Text></List.Item>}
+            style={{ maxHeight: 300, overflow: 'auto' }}
+          />
+        ),
+        width: 640,
+      });
+    }
   };
 
   const columns = [

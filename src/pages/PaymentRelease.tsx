@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import {
   Card, Table, Button, Tag, Space, Modal, Form, InputNumber, message,
   Row, Col, Descriptions, Statistic, Progress, Alert, List, Avatar,
-  Typography, Divider, QRCode, Empty, Tabs,
+  Typography, Divider, QRCode, Empty, Tabs, Radio,
 } from 'antd';
 import {
   DollarOutlined, CheckCircleOutlined, CreditCardOutlined,
@@ -30,6 +30,8 @@ const PaymentRelease = () => {
   const [currentOrder, setCurrentOrder] = useState<ReleaseOrder | null>(null);
   const [paying, setPaying] = useState(false);
   const [tabKey, setTabKey] = useState('pending');
+  const [payMethod, setPayMethod] = useState('enterprise');
+  const [, forceRerender] = useState({});
 
   const pendingFees = declarations.filter(d =>
     (d.status === 'passed' || d.status === 'risk_assessed' || d.status === 'allocated' || d.status === 'reviewing')
@@ -53,12 +55,17 @@ const PaymentRelease = () => {
 
   const confirmPay = () => {
     setPaying(true);
+    const methodNames: Record<string, string> = {
+      enterprise: '企业对公账户', bank: '银企直连', third: '第三方支付',
+    };
     setTimeout(() => {
       if (currentDec) {
         const ref = processPayment(currentDec.id);
-        message.success(`电子支付成功！支付流水号：${ref}`);
+        message.success(`通过${methodNames[payMethod]}支付成功！流水号：${ref}`);
         setPayModalOpen(false);
         setPaying(false);
+        setCurrentDec(null);
+        forceRerender({});
       }
     }, 1500);
   };
@@ -75,7 +82,9 @@ const PaymentRelease = () => {
         const order = createReleaseOrder(record.id);
         setCurrentOrder(order);
         setReleaseModalOpen(true);
-        message.success('放行指令已生成');
+        setTabKey('released');
+        message.success(`放行指令 ${order.id} 已生成，港区闸机扫码即可放行`);
+        forceRerender({});
       },
     });
   };
@@ -329,36 +338,38 @@ const PaymentRelease = () => {
               </Row>
             </Card>
             <Card size="small" title="选择支付方式">
-              <Space direction="vertical" style={{ width: '100%' }} size={8}>
-                <Radio.Button style={{ width: '100%', padding: 12, textAlign: 'left' }} value="enterprise" defaultChecked>
-                  <Space>
-                    <WalletOutlined style={{ fontSize: 20, color: '#1890ff' }} />
-                    <Space direction="vertical" size={0}>
-                      <Text strong>企业对公账户</Text>
-                      <Text type="secondary" style={{ fontSize: 12 }}>余额 ¥1,258,600.00</Text>
+              <Radio.Group value={payMethod} onChange={e => setPayMethod(e.target.value)} style={{ width: '100%' }}>
+                <Space direction="vertical" style={{ width: '100%' }} size={8}>
+                  <Radio.Button style={{ width: '100%', padding: 12, textAlign: 'left' }} value="enterprise">
+                    <Space>
+                      <WalletOutlined style={{ fontSize: 20, color: '#1890ff' }} />
+                      <Space direction="vertical" size={0}>
+                        <Text strong>企业对公账户</Text>
+                        <Text type="secondary" style={{ fontSize: 12 }}>余额 ¥1,258,600.00</Text>
+                      </Space>
+                      <Tag color="green" style={{ marginLeft: 'auto' }}>推荐</Tag>
                     </Space>
-                    <Tag color="green" style={{ marginLeft: 'auto' }}>推荐</Tag>
-                  </Space>
-                </Radio.Button>
-                <Radio.Button style={{ width: '100%', padding: 12, textAlign: 'left' }} value="bank">
-                  <Space>
-                    <SafetyOutlined style={{ fontSize: 20, color: '#52c41a' }} />
-                    <Space direction="vertical" size={0}>
-                      <Text strong>银企直连</Text>
-                      <Text type="secondary" style={{ fontSize: 12 }}>支持工/农/中/建/交/招等银行</Text>
+                  </Radio.Button>
+                  <Radio.Button style={{ width: '100%', padding: 12, textAlign: 'left' }} value="bank">
+                    <Space>
+                      <SafetyOutlined style={{ fontSize: 20, color: '#52c41a' }} />
+                      <Space direction="vertical" size={0}>
+                        <Text strong>银企直连</Text>
+                        <Text type="secondary" style={{ fontSize: 12 }}>支持工/农/中/建/交/招等银行</Text>
+                      </Space>
                     </Space>
-                  </Space>
-                </Radio.Button>
-                <Radio.Button style={{ width: '100%', padding: 12, textAlign: 'left' }} value="third">
-                  <Space>
-                    <CreditCardOutlined style={{ fontSize: 20, color: '#722ed1' }} />
-                    <Space direction="vertical" size={0}>
-                      <Text strong>第三方支付</Text>
-                      <Text type="secondary" style={{ fontSize: 12 }}>银联/支付宝/微信</Text>
+                  </Radio.Button>
+                  <Radio.Button style={{ width: '100%', padding: 12, textAlign: 'left' }} value="third">
+                    <Space>
+                      <CreditCardOutlined style={{ fontSize: 20, color: '#722ed1' }} />
+                      <Space direction="vertical" size={0}>
+                        <Text strong>第三方支付</Text>
+                        <Text type="secondary" style={{ fontSize: 12 }}>银联/支付宝/微信</Text>
+                      </Space>
                     </Space>
-                  </Space>
-                </Radio.Button>
-              </Space>
+                  </Radio.Button>
+                </Space>
+              </Radio.Group>
             </Card>
           </Space>
         )}

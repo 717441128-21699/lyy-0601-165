@@ -2,7 +2,7 @@ import { useState } from 'react';
 import {
   Card, Table, Button, Tag, Space, Modal, Form, Input, Select, message,
   Row, Col, Descriptions, Timeline, Badge, List, Avatar, Typography,
-  Alert, Radio, Checkbox,
+  Alert, Radio, Checkbox, Tooltip, Statistic,
 } from 'antd';
 import {
   StopOutlined, CheckCircleOutlined, CloseCircleOutlined,
@@ -35,8 +35,10 @@ const DetentionManagement = () => {
   const [currentOrder, setCurrentOrder] = useState<DetentionOrder | null>(null);
   const [actionModal, setActionModal] = useState<'approve' | 'reject' | null>(null);
   const [form] = Form.useForm();
+  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [, forceUpdate] = useState({});
 
-  const mockOrders: DetentionOrder[] = detentionOrders.length > 3 ? detentionOrders : [
+  const displayOrders: DetentionOrder[] = detentionOrders.length >= 2 ? detentionOrders : [
     ...detentionOrders,
     {
       id: 'DET-MOCK-006', declarationId: 'X1', declarationNo: 'BG20250611000036',
@@ -58,17 +60,17 @@ const DetentionManagement = () => {
       const { notarize } = values;
       if (currentOrder) {
         approveDetention(currentOrder.id, true, values.note);
-        message.success('已批准扣留申请');
-        if (notarize?.includes('forwarder')) {
-          message.info('已通知货代公司');
-        }
-        if (notarize?.includes('team')) {
-          message.info('已通知查验组');
-        }
+        const sentMsgs = [];
+        if (notarize?.includes('forwarder')) sentMsgs.push('货代公司');
+        if (notarize?.includes('team')) sentMsgs.push('查验组');
+        const joined = sentMsgs.length > 0 ? sentMsgs.join('、') : '货代公司、查验组';
+        message.success(`已批准扣留申请，已通知 ${joined}`);
       }
       setActionModal(null);
       setDetailModal(false);
+      setCurrentOrder(null);
       form.resetFields();
+      forceUpdate({});
     } catch (e) {}
   };
 
@@ -80,7 +82,9 @@ const DetentionManagement = () => {
         message.success('已驳回扣留申请');
       }
       setActionModal(null);
+      setCurrentOrder(null);
       form.resetFields();
+      forceUpdate({});
     } catch (e) {}
   };
 
@@ -140,9 +144,11 @@ const DetentionManagement = () => {
     },
   ];
 
-  const pending = mockOrders.filter(o => o.status === 'pending').length;
-  const approved = mockOrders.filter(o => o.status === 'approved' || o.status === 'executed').length;
-  const today = mockOrders.filter(o => o.createdTime.startsWith(dayjs().format('YYYY-MM-DD'))).length;
+  const pending = displayOrders.filter(o => o.status === 'pending').length;
+  const approved = displayOrders.filter(o => o.status === 'approved' || o.status === 'executed').length;
+  const today = displayOrders.filter(o => o.createdTime.startsWith(dayjs().format('YYYY-MM-DD'))).length;
+
+  const filteredOrders = statusFilter === 'all' ? displayOrders : displayOrders.filter(o => o.status === statusFilter);
 
   return (
     <div className="page-container">
@@ -172,7 +178,7 @@ const DetentionManagement = () => {
         bordered={false}
         title={<Space><StopOutlined />扣留审批管理</Space>}
         extra={<Space>
-          <Radio.Group defaultValue="all" size="small">
+          <Radio.Group value={statusFilter} onChange={e => setStatusFilter(e.target.value)} size="small">
             <Radio.Button value="all">全部</Radio.Button>
             <Radio.Button value="pending">待审批 {pending > 0 && <Badge count={pending} size="small" style={{ marginLeft: 4 }} />}</Radio.Button>
             <Radio.Button value="approved">已批准</Radio.Button>
@@ -190,7 +196,7 @@ const DetentionManagement = () => {
         />
         <Table
           size="middle"
-          dataSource={mockOrders.sort((a, b) => {
+          dataSource={[...filteredOrders].sort((a, b) => {
             if (a.status === 'pending' && b.status !== 'pending') return -1;
             if (b.status === 'pending' && a.status !== 'pending') return 1;
             return b.createdTime.localeCompare(a.createdTime);

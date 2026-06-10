@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import {
   Card, Table, Button, Tag, Space, Modal, Form, Input, Select, message,
   Row, Col, Descriptions, Statistic, Progress, Alert, List, Badge,
@@ -29,6 +29,7 @@ const statusNames: Record<string, string> = {
 const DeviceManagement = () => {
   const devices = useAppStore(s => s.devices);
   const createMaintenanceOrder = useAppStore(s => s.createMaintenanceOrder);
+  const autoGenerateMaintenanceFromRuntime = useAppStore(s => s.autoGenerateMaintenanceFromRuntime);
   const maintenanceOrders = useAppStore(s => s.maintenanceOrders);
 
   const [detailModal, setDetailModal] = useState(false);
@@ -36,6 +37,32 @@ const DeviceManagement = () => {
   const [maintModalOpen, setMaintModalOpen] = useState(false);
   const [maintForm] = Form.useForm();
   const [typeFilter, setTypeFilter] = useState<string>('all');
+
+  useEffect(() => {
+    const { created, details } = autoGenerateMaintenanceFromRuntime();
+    if (created > 0) {
+      message.success(`系统自动检测到 ${created} 台设备需维保，已生成工单`);
+      if (details.length > 0) {
+        Modal.info({
+          title: `自动生成 ${created} 条维保工单`,
+          content: (
+            <List
+              size="small"
+              dataSource={details}
+              renderItem={(item: string) => (
+                <List.Item style={{ padding: '4px 0', fontSize: 12 }}>
+                  <Tag color="orange">自动生成</Tag> {item}
+                </List.Item>
+              )}
+              style={{ maxHeight: 300, overflow: 'auto' }}
+            />
+          ),
+          width: 640,
+        });
+      }
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const filtered = devices.filter(d => typeFilter === 'all' || d.type === typeFilter);
 

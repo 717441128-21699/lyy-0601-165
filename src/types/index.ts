@@ -114,6 +114,7 @@ export interface MaintenanceWorkOrder {
   priority: 'high' | 'medium' | 'low';
   description: string;
   teamId: string;
+  teamName?: string;
   status: 'pending' | 'in_progress' | 'completed' | 'cancelled';
   createdTime: string;
   assignedTime?: string;

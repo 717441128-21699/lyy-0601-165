@@ -42,7 +42,15 @@ export interface AppState {
 
   addDeclaration: (d: Omit<Declaration, 'id' | 'status'>) => void;
   calculateRisk: (declarationId: string) => { score: number; level: RiskLevel; factors: string[] };
-  allocateInspection: (declarationId: string) => { method: InspectionMethod; stationId: string; officerId: string } | null;
+  allocateInspection: (declarationId: string) => {
+    success: boolean;
+    method?: InspectionMethod;
+    stationId?: string;
+    officerId?: string;
+    stationName?: string;
+    officerName?: string;
+    reason?: string;
+  };
   confirmTask: (taskId: string) => void;
   requestReassign: (taskId: string, reason: string) => void;
   approveReassign: (requestId: string, approve: boolean, newOfficerId?: string) => void;
@@ -54,6 +62,7 @@ export interface AppState {
   processPayment: (declarationId: string) => string;
   createReleaseOrder: (declarationId: string) => ReleaseOrder;
   createMaintenanceOrder: (deviceId: string, type: 'preventive' | 'corrective' | 'emergency', description: string) => void;
+  autoGenerateMaintenanceFromRuntime: () => { created: number; details: string[] };
   generateWeeklySchedule: () => void;
   submitSwapRequest: (req: Omit<SwapRequest, 'id' | 'status' | 'createdTime'>) => void;
   approveSwap: (requestId: string, approve: boolean, note?: string) => void;
@@ -147,7 +156,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   allocateInspection: (declarationId) => {
     const state = get();
     const dec = state.declarations.find(d => d.id === declarationId);
-    if (!dec || !dec.riskLevel) return null;
+    if (!dec || !dec.riskLevel) return { success: false, reason: '申报单未找到或尚未完成风险评估' };
 
     const riskLevel = dec.riskLevel;
     const sensitivity = dec.commoditySensitivity;
@@ -166,10 +175,79 @@ export const useAppStore = create<AppState>((set, get) => ({
     };
     const allowedTypes = methodToStationType[method];
 
-    const availableStations = state.stations.filter(
-      s => s.status === 'idle' && allowedTypes.includes(s.type)
-    );
-    if (availableStations.length === 0) return null;
+    const methodDeviceType: Record<InspectionMethod, ('xray' | 'radiation' | 'toolkit')[]> = {
+      machine: ['xray'],
+      manual: ['toolkit'],
+      hazardous: ['xray', 'radiation', 'toolkit'],
+      quick: [],
+    };
+    const requiredDeviceTypes = methodDeviceType[method];
+
+    const availableStations: InspectionStation[] = [];
+    let stationFailReason = '';
+
+    for (const st of state.stations) {
+      if (!allowedTypes.includes(st.type)) continue;
+      if (st.status !== 'idle') {
+        if (!stationFailReason) {
+          stationFailReason = `台位被占用或维保中`;
+        }
+        continue;
+      }
+
+      if (requiredDeviceTypes.length > 0) {
+        let deviceOk = true;
+        const deviceFailReasons: string[] = [];
+        for (const devType of requiredDeviceTypes) {
+          const devs = state.devices.filter(d =>
+            d.type === devType && d.currentStationId === st.id
+          );
+          if (devs.length === 0) {
+            deviceOk = false;
+            deviceFailReasons.push(`${devType === 'xray' ? 'X光机' : devType === 'radiation' ? '辐射探测仪' : '开箱工具'}未安装`);
+            continue;
+          }
+          const availableDev = devs.find(d =>
+            d.status === 'running' || d.status === 'standby'
+          );
+          if (!availableDev) {
+            deviceOk = false;
+            const unavail = devs.map(d => {
+              if (d.status === 'fault') return '故障';
+              if (d.status === 'maintenance') return '维保中';
+              if (d.status === 'occupied') return '使用中';
+              return d.status;
+            }).join('/');
+            deviceFailReasons.push(`${devType === 'xray' ? 'X光机' : devType === 'radiation' ? '辐射探测仪' : '开箱工具'}${unavail}`);
+          }
+        }
+        if (!deviceOk) {
+          if (!stationFailReason) stationFailReason = `${st.name}: ${deviceFailReasons.join('，')}`;
+          continue;
+        }
+      }
+      availableStations.push(st);
+    }
+
+    if (availableStations.length === 0) {
+      const typeNames = allowedTypes.map(t =>
+        t === 'machine' ? '机检台' : t === 'manual' ? '人工台' : t === 'hazardous' ? '危化台' : '快速通道'
+      ).join('/');
+      const reasonParts = [
+        `无可用${typeNames}`,
+        stationFailReason || `台位全忙（${state.stations.filter(s => s.status !== 'idle').length}/${state.stations.length}台占用）`,
+      ];
+      if (requiredDeviceTypes.length > 0) {
+        const devNames = requiredDeviceTypes.map(t =>
+          t === 'xray' ? 'X光机' : t === 'radiation' ? '辐射探测仪' : '开箱工具'
+        ).join('/');
+        const faultCount = state.devices.filter(d =>
+          requiredDeviceTypes.includes(d.type) && (d.status === 'fault' || d.status === 'maintenance' || d.status === 'occupied')
+        ).length;
+        reasonParts.push(`${devNames}不可用（${faultCount}台故障/维保/占用）`);
+      }
+      return { success: false, reason: reasonParts.join('；') };
+    }
 
     const station = availableStations[0];
 
@@ -177,7 +255,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       machine: ['machine'],
       manual: ['manual'],
       hazardous: ['hazardous'],
-      quick: ['machine', 'manual'],
+      quick: ['machine', 'manual', 'hazardous'],
     };
     const requiredSkills = skillMap[method];
 
@@ -186,7 +264,18 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (o.workHoursThisWeek >= o.maxWorkHours) return false;
       return requiredSkills.some(s => (o.skills as string[]).includes(s));
     });
-    if (availableOfficers.length === 0) return null;
+
+    if (availableOfficers.length === 0) {
+      const skillNames = requiredSkills.map(s =>
+        s === 'machine' ? '机检' : s === 'manual' ? '人工' : s === 'hazardous' ? '危化品' : s
+      ).join('/');
+      const busy = state.officers.filter(o => o.status === 'busy').length;
+      const overtime = state.officers.filter(o => o.workHoursThisWeek >= o.maxWorkHours).length;
+      return {
+        success: false,
+        reason: `无${skillNames}资质的可用关员（在岗${state.officers.filter(o => o.status === 'on_duty').length}人，忙${busy}人，超工时${overtime}人）`,
+      };
+    }
 
     availableOfficers.sort((a, b) => a.workHoursThisWeek - b.workHoursThisWeek);
     const officer = availableOfficers[0];
@@ -236,7 +325,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       tasks: [task, ...s.tasks],
     }));
 
-    return { method, stationId: station.id, officerId: officer.id };
+    return {
+      success: true,
+      method,
+      stationId: station.id,
+      stationName: station.name,
+      officerId: officer.id,
+      officerName: officer.name,
+    };
   },
 
   confirmTask: (taskId) => {
@@ -597,6 +693,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   createMaintenanceOrder: (deviceId, type, description) => {
     const state = get();
     const device = state.devices.find(d => d.id === deviceId);
+    const teamMap: Record<string, string> = {
+      xray: 'TEAM1', radiation: 'TEAM2', toolkit: 'TEAM3',
+    };
+    const teamId = teamMap[device?.type || 'xray'];
+    const teamNames: Record<string, string> = {
+      TEAM1: 'X光机维修组', TEAM2: '辐射探测维修组', TEAM3: '开箱工具维修组',
+    };
     const order: MaintenanceWorkOrder = {
       id: generateId('WO'),
       title: `${device?.name || '设备'}-${description}`,
@@ -605,7 +708,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       type,
       priority: type === 'emergency' ? 'high' : type === 'corrective' ? 'medium' : 'low',
       description,
-      teamId: `TEAM${Math.floor(Math.random() * 3) + 1}`,
+      teamId,
+      teamName: teamNames[teamId],
       status: 'pending',
       createdTime: dayjs().format('YYYY-MM-DD HH:mm:ss'),
       usedParts: [],
@@ -616,28 +720,175 @@ export const useAppStore = create<AppState>((set, get) => ({
     }));
   },
 
+  autoGenerateMaintenanceFromRuntime: () => {
+    const state = get();
+    const createdOrders: MaintenanceWorkOrder[] = [];
+    const details: string[] = [];
+    const runThresholds: Record<string, number> = {
+      xray: 500, radiation: 1000, toolkit: 300,
+    };
+    const teamMap: Record<string, string> = { xray: 'TEAM1', radiation: 'TEAM2', toolkit: 'TEAM3' };
+    const teamNames: Record<string, string> = { TEAM1: 'X光机维修组', TEAM2: '辐射探测维修组', TEAM3: '开箱工具维修组' };
+    const deviceIdsNeedingWork: string[] = [];
+
+    for (const device of state.devices) {
+      if (device.status === 'maintenance' || device.status === 'fault') continue;
+      if (state.maintenanceOrders.some(o => o.deviceId === device.id && o.status !== 'completed')) continue;
+
+      const threshold = runThresholds[device.type];
+      const exceed = device.runHours >= threshold;
+      const daysToMaint = dayjs(device.nextMaintenance).diff(dayjs(), 'day');
+      const overdue = daysToMaint <= 0;
+
+      if (exceed || overdue) {
+        let reason = '';
+        if (exceed && overdue) {
+          reason = `累计运行${device.runHours}h超过阈值${threshold}h，且维保已逾期${-daysToMaint}天`;
+        } else if (exceed) {
+          reason = `累计运行${device.runHours}h，超过运行阈值${threshold}h`;
+        } else {
+          reason = `维保计划已逾期${-daysToMaint}天`;
+        }
+
+        const woType: 'preventive' | 'corrective' = device.healthScore < 50 ? 'corrective' : 'preventive';
+        const priority: 'high' | 'medium' | 'low' =
+          device.healthScore < 50 ? 'high' :
+          device.runHours >= threshold * 1.2 || overdue ? 'medium' : 'low';
+        const teamId = teamMap[device.type];
+        const order: MaintenanceWorkOrder = {
+          id: generateId('WO'),
+          title: `${device.name}-自动维保工单`,
+          deviceId: device.id,
+          deviceName: device.name,
+          type: woType,
+          priority,
+          description: `系统根据运行时长自动生成：${reason}`,
+          teamId,
+          teamName: teamNames[teamId],
+          status: 'pending',
+          createdTime: dayjs().format('YYYY-MM-DD HH:mm:ss'),
+          usedParts: [],
+        };
+        createdOrders.push(order);
+        deviceIdsNeedingWork.push(device.id);
+        const priorityName = priority === 'high' ? '高' : priority === 'medium' ? '中' : '低';
+        details.push(`${device.name}：${reason} → 分配${teamNames[teamId]}，优先级${priorityName}`);
+      }
+    }
+
+    if (createdOrders.length > 0) {
+      set(s => ({
+        maintenanceOrders: [...createdOrders, ...s.maintenanceOrders],
+        devices: s.devices.map(d =>
+          deviceIdsNeedingWork.includes(d.id)
+            ? { ...d, status: 'maintenance' as const, workOrderId: createdOrders.find(o => o.deviceId === d.id)?.id }
+            : d
+        ),
+      }));
+    }
+
+    return { created: createdOrders.length, details };
+  },
+
   generateWeeklySchedule: () => {
     const state = get();
     const shifts: ('morning' | 'afternoon' | 'night')[] = ['morning', 'afternoon', 'night'];
+    const shiftHours: Record<string, number> = { morning: 8, afternoon: 8, night: 8 };
+    const stationTypeByShift: Record<string, InspectionMethod> = {
+      morning: 'machine', afternoon: 'manual', night: 'quick',
+    };
     const newSchedules: Schedule[] = [];
     const today = dayjs();
+    const workHoursMap: Record<string, number> = {};
+
+    state.officers.forEach(o => {
+      workHoursMap[o.id] = Math.min(o.workHoursThisWeek || 0, o.maxWorkHours - 1);
+    });
+
+    const skillToStationMap: Record<string, InspectionMethod[]> = {
+      machine: ['machine', 'quick'],
+      manual: ['manual', 'quick'],
+      hazardous: ['hazardous', 'machine', 'manual', 'quick'],
+      review: ['machine', 'manual', 'quick'],
+      supervisor: ['machine', 'manual', 'hazardous', 'quick'],
+    };
+
+    const getStationForShift = (shift: string, officerSkills: string[]): InspectionMethod => {
+      if (shift === 'morning') {
+        if (officerSkills.includes('machine')) return 'machine';
+        if (officerSkills.includes('hazardous')) return 'hazardous';
+        return 'quick';
+      } else if (shift === 'afternoon') {
+        if (officerSkills.includes('manual')) return 'manual';
+        if (officerSkills.includes('machine')) return 'machine';
+        return 'quick';
+      } else {
+        if (officerSkills.includes('machine') || officerSkills.includes('manual')) return 'quick';
+        return 'quick';
+      }
+    };
+
+    const stationNames: Record<InspectionMethod, string[]> = {
+      machine: ['机检台1', '机检台2', '机检台3'],
+      manual: ['人工台1', '人工台2', '人工台3'],
+      hazardous: ['危化品查验台'],
+      quick: ['快速通道1', '快速通道2'],
+    };
 
     for (let d = 0; d < 7; d++) {
       const date = today.add(d, 'day');
-      state.officers.forEach((officer, idx) => {
-        if (officer.status === 'leave' && d < 2) return;
-        newSchedules.push({
-          id: `SCH${d}-${officer.id}-${Date.now()}`,
-          officerId: officer.id,
-          officerName: officer.name,
-          date: date.format('YYYY-MM-DD'),
-          shift: shifts[(idx + d + Math.floor(Math.random() * 3)) % 3],
-          stations: [],
-          isGenerated: true,
+      const dateStr = date.format('YYYY-MM-DD');
+      const isWeekend = d >= 5;
+
+      shifts.forEach(shift => {
+        const shiftSkillPriority = shift === 'morning' ? ['machine', 'hazardous', 'manual', 'review', 'supervisor']
+          : shift === 'afternoon' ? ['manual', 'hazardous', 'machine', 'review', 'supervisor']
+          : ['machine', 'manual', 'hazardous', 'review', 'supervisor'];
+        const needed = isWeekend && shift === 'night' ? 1 : shift === 'morning' || shift === 'afternoon' ? 3 : 2;
+
+        const eligible: Officer[] = [];
+        for (const skill of shiftSkillPriority) {
+          state.officers
+            .filter(o =>
+              (o.skills as string[]).includes(skill) &&
+              o.status !== 'leave' &&
+              workHoursMap[o.id] + shiftHours[shift] <= o.maxWorkHours &&
+              !newSchedules.some(s => s.officerId === o.id && s.date === dateStr)
+            )
+            .forEach(o => {
+              if (!eligible.find(e => e.id === o.id)) eligible.push(o);
+            });
+          if (eligible.length >= needed) break;
+        }
+
+        eligible.slice(0, needed).forEach(officer => {
+          const stationType = getStationForShift(shift, officer.skills as string[]);
+          const stations = stationNames[stationType];
+          const usedStationsForShift = newSchedules
+            .filter(s => s.date === dateStr && s.shift === shift)
+            .flatMap(s => s.stations);
+          const availableStation = stations.find(s => !usedStationsForShift.includes(s)) || stations[0];
+
+          newSchedules.push({
+            id: `SCH-${dateStr}-${shift}-${officer.id}`,
+            officerId: officer.id,
+            officerName: officer.name,
+            date: dateStr,
+            shift,
+            stations: [availableStation],
+            isGenerated: true,
+          });
+          workHoursMap[officer.id] += shiftHours[shift];
         });
       });
     }
-    set({ schedules: newSchedules });
+
+    const updatedOfficers = state.officers.map(o => ({
+      ...o,
+      workHoursThisWeek: Math.min(workHoursMap[o.id], o.maxWorkHours),
+    }));
+
+    set({ schedules: newSchedules, officers: updatedOfficers });
   },
 
   submitSwapRequest: (req) => {
